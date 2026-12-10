@@ -1,0 +1,53 @@
+{
+ "variant": "full_hedge",
+ "label": "NoiseReduced-PPO + beta hedge (1 + 2 + 3 + 4)",
+ "seed": 42,
+ "cut_dates": [
+  "2021-06-04",
+  "2024-03-03"
+ ],
+ "splits": {
+  "train": {
+   "first_decision": 20080811,
+   "last_decision": 20210602,
+   "days": 3225
+  },
+  "val": {
+   "first_decision": 20210604,
+   "last_decision": 20240228,
+   "days": 688
+  },
+  "test": {
+   "first_decision": 20240301,
+   "last_decision": 20261202,
+   "days": 692
+  }
+ },
+ "ppo": {
+  "learning_rate": 0.0001,
+  "n_steps": 252,
+  "batch_size": 252,
+  "n_epochs": 8,
+  "gamma": 0.95,
+  "gae_lambda": 0.95,
+  "clip_range": 0.1,
+  "ent_coef": 0.01,
+  "max_grad_norm": 0.5,
+  "policy_kwargs": {
+   "log_std_init": -2.0
+  }
+ },
+ "n_envs": 8,
+ "total_timesteps": 2000000,
+ "eval_freq": 20000,
+ "factor_action": true,
+ "beta_hedge": true,
+ "hedge_m": 0.0006993407450622916,
+ "k": 9,
+ "kappa": 0.3333333333333333,
+ "actor_parameters": 404,
+ "stable_baselines3": "2.9.2",
+ "torch": "2.14.1",
+ "split_advantage_variance_vs_share_head": 0.03906178102225501,
+ "split_reward_variance_kept": 0.002042527457622742
+}

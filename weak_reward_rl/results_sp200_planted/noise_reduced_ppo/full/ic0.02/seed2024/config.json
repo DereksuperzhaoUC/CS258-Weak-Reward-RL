@@ -1,0 +1,25 @@
+{
+ "model": "NoiseReduced-PPO (1 + 2 + 3)",
+ "ic": 0.02,
+ "c": 0.0002708407248706875,
+ "s": 0.013542036243534375,
+ "feature": "logret_20",
+ "seed": 2024,
+ "steps": 2000000,
+ "cut_dates": [
+  "2021-06-04",
+  "2024-03-03"
+ ],
+ "ppo": {
+  "learning_rate": "0.0001",
+  "n_steps": "252",
+  "batch_size": "252",
+  "n_epochs": "8",
+  "gamma": "0.95",
+  "gae_lambda": "0.95",
+  "clip_range": "0.1",
+  "ent_coef": "0.01",
+  "max_grad_norm": "0.5",
+  "policy_kwargs": "{'log_std_init': -2.0}"
+ }
+}

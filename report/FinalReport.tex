@@ -1,0 +1,584 @@
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage{endnotes}
+\IEEEoverridecommandlockouts
+% IEEE conference template, US Letter. Build: latexmk -pdf FinalReport.tex
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{bm}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\graphicspath{{figures/}}
+\newcommand{\sd}[1]{\,{\footnotesize(#1)}}
+
+\begin{document}
+
+\title{Improving Policy-Gradient Learning under Weak Reward Signals: Evidence from 200 U.S.\ Stocks}
+
+\author{\IEEEauthorblockN{Ji Zhao}
+\IEEEauthorblockA{\textit{CS258/EE227 Reinforcement Learning, Final Project}\\
+\textit{University of California, Riverside}\\
+Riverside, CA, USA}}
+
+\maketitle
+
+\begin{IEEEkeywords}
+reinforcement learning, policy gradient, weak signal, variance reduction, portfolio optimization
+\end{IEEEkeywords}
+
+\section{Introduction}
+Reinforcement learning (RL) is increasingly used to build trading agents.
+With the development of large language models, RL-based trading agents have become more sophisticated, 
+leveraging both pre-trained knowledge and market-specific fine-tuning to make informed trading decisions~\cite{flag,tradingr1}. 
+However, their performance in realistic market conditions remains unconvincing~\cite{stockbench}. These systems rely on
+policy-gradient methods such as PPO~\cite{ppo}, which estimate the gradient of the expected return from sampled rewards~\cite{williams}. 
+They can therefore learn only as much as the reward signal allows.
+
+Finance is an extreme case of this problem, for three reasons.
+\begin{itemize}
+\item \emph{The signal is weak.} 
+The predictable part of a one-period return is a tiny fraction of its variance. 
+Out-of-sample $R^2$ is typically below 1\%~\cite{gkx}.
+\item \emph{The noise enters through the agent's own action.} 
+The reward is position $\times$ return, so every return shock is multiplied by the decision being evaluated. A good decision is hard to tell apart from a lucky one.
+\item \emph{The signal is hidden but persistent.} 
+Return drivers are not observed directly and must be inferred from noisy proxies. Because they can last for many periods, they can still be worth trading on after transaction costs~\cite{gp}.
+\end{itemize}
+
+This raises the question that motivates this study: 
+When the learnable part of the reward is too weak to be distinguished from its noise, 
+can policy-gradient RL still learn a useful trading policy? 
+If not, where is the bottleneck? 
+
+To figure out the answer, I design a series of experiments with the daily prices of 200 U.S.\ stocks from 2008 to 2026, traded in a portfolio
+environment built on FinRL~\cite{finrl}.\endnote{I select these 200 stocks based on their liquidity (the mean dollar volume over the first 100 trading days), among the stocks with a complete price history from 2008 to 2026, to ensure that the trading strategies are feasible in practice. Because all of them survived to 2026, the portfolio is subject to survivorship bias.}
+The benchmark of the experiments is the equal-weight ($1/N$) portfolio, where each stock is assigned an equal weight of $1/N$~\cite{demiguel}. 
+Ten models are evaluated in the experiments, including standard RL methods and policy-gradient variants designed to handle weak reward signals. 
+However, these models still face significant challenges due to the weak and noisy nature of the reward signal in financial markets, and fail to beat the benchmark consistently.
+
+It is not only hard to improve the performance of policy-gradient RL in such an environment, but it is also challenging to identify the underlying reasons for its limitations. 
+Because the true signal is unknown, it is difficult to determine whether poor performance is due to the inherent limitations of the policy-gradient methods or simply to the lack of informative feedback from the environment.
+To address this challenge, I conduct controlled experiments where a return signal of known strength is planted in the real returns, allowing me to isolate the effects of weak and noisy reward signals on the learning process.
+The results of these controlled experiments provide valuable insights into the limitations of policy-gradient RL in such environments. 
+They show that even when the planted signal is strong enough to be statistically detectable, policy-gradient RL struggles to learn it from the reward. 
+
+To my knowledge, variance-reduction techniques for policy-gradient RL in environments driven by exogenous inputs use baselines that do not depend on the agent's actions~\cite{mao}, which limits their effectiveness in environments with weak and noisy reward signals. 
+Such baselines cannot remove noise that is multiplied by the action itself.
+I therefore design NoiseReduced-PPO, which reduces three sources of gradient noise, and test a $\beta$-hedged advantage that targets the market noise multiplied by the action.
+
+My report is structured as follows:
+Methodology is presented in Section~\ref{sec:methodology}, followed by the results in Section~\ref{sec:results}. 
+The code status and resources used are discussed in Section~\ref{sec:code_status}, and the report concludes with future directions in Section~\ref{sec:conclusion}.
+
+
+\section{Methodology}\label{sec:methodology}
+
+\subsection{Data and Environment}\label{sec:env}
+\textbf{Data.} 
+I use daily prices of 200 large S\&P~500 stocks from 2008 to 2026, 
+adjusted for splits and dividends. 
+Among the stocks with a complete price history, I keep the 200 with the largest dollar volume over the first 100 trading days. All of them survived to 2026 (Section~\ref{sec:issues}).
+ The data are split by time: training 2008-08 to 2021-06, validation 2021-06 to 2024-02, and test 2024-03 to 2026-12.
+
+\textbf{Environment.} The portfolio environment is built on FinRL~\cite{finrl}.
+\begin{itemize}
+\item \emph{Timing.} The agent decides after each close, and the order fills at the next open.
+\item \emph{State.} Nine features per stock, computed from adjusted closes up to the decision close: log returns over 1, 5, 10, 20 and 50 days; annualised volatility of daily log returns over 10 and 50 days; the 14-day RSI, rescaled to $[-1,1]$; and the MACD histogram (12/26/9), z-scored over 50 days. With the 201 current weights (cash first), the state has $200\times9+201=2{,}001$ numbers, normalised with statistics frozen after training.
+\item \emph{Action.} Target weights for cash and the 200 stocks: long only, at most $1.5\%$ per stock. To limit turnover, a stock's weight moves by at most $s=1.35/N$ (0.675 percentage points) a day, and every account starts in cash.
+\item \emph{Reward.} $r_t=\log(1+R^{\text{net}}_t)-\kappa\,\lVert w_t-w_{t-1}\rVert_1$, where $R^{\text{net}}_t$ is the portfolio return after FinRL's 5\,bp fee. The environment uses $\kappa=0.0005$, and training adds $0.0025$ (total 0.003).
+\end{itemize}
+
+\subsection{Baseline Agents}\label{sec:baselines}
+I investigate the performance of five models from three families: 
+on-policy policy gradient (PPO, A2C), off-policy actor-critic (TD3, SAC), and value-based learning (Multi-Head DQN).
+\begin{itemize}
+\item \emph{PPO}~\cite{ppo} samples actions from a stochastic (Gaussian) policy and learns only from rollouts of the current policy. Its clipped objective limits how far one update can move the policy (500k steps, 252-step rollouts, clip 0.1, GAE 0.95).
+\item \emph{A2C}~\cite{a2c} is a simpler on-policy actor-critic: the actor follows the policy gradient weighted by the critic's advantage, without clipping (500k steps, 20-step rollouts).
+\item \emph{TD3}~\cite{td3} learns a deterministic policy off-policy, from a replay buffer of past transitions. Two critics, delayed policy updates and smoothed targets reduce the overestimation of Q-values (150k steps, buffer 100k, action noise 0.1).
+\item \emph{SAC}~\cite{sac} also learns off-policy from a replay buffer, but it maximises the reward plus the entropy of a stochastic policy, which keeps the policy exploring (150k steps, automatic entropy).
+\item \emph{Multi-Head DQN} (ours, after DQN~\cite{dqn}) is value-based. One network over the 2,001 inputs outputs three Q-values per stock: lower its weight by $0.5/N$, keep it, or raise it by $0.5/N$. Every head learns from the shared portfolio reward, with a target network and $\epsilon$-greedy exploration (150k steps).
+\end{itemize}
+PPO, A2C, TD3 and SAC use Stable-Baselines3 with $[128,128]$ networks and move the weights by the daily step of Section~\ref{sec:env}. 
+Two references do not learn. \emph{Equal weight} holds $1/N$ per stock, rebalanced daily. \emph{Buy and hold} buys $1/N$ per stock at the first fill and never rebalances.
+
+\subsection{Evaluation Protocol}\label{sec:protocol}
+Every model is trained with three seeds and scored on the held-out period by the mean of its last three checkpoints, so the validation data never pick a checkpoint. 
+Performance is measured by the annualised Sharpe ratio, and a block bootstrap of daily returns tests whether a difference from equal weight is larger than luck. 
+To avoid choosing a model on one lucky period, the candidates are also retrained on an earlier part of the training data and scored on its last three years (the \emph{inner period}, 2018--2021). 
+The test period was opened only once, after every model was frozen.
+
+\subsection{Improved Model: NoiseReduced-PPO}\label{sec:nr}
+% (1) Why PPO (algorithm selection): research question; noise path can be written and measured; other families add
+%     Bellman targets / replay / entropy; A2C equally valid; this rationale was stated after the first results.
+% (2) How the model was reached (model selection): improve DQN (vol cap, 0.43) and PPO (share/split, 0.72) -> continue PPO;
+%     gain fragile (12% bootstrap, inner 0.71 < 0.82, 98% cash at default noise) -> reduce gradient noise.
+% (3) Theoretical motivation: g-hat = (1/B) sum z_t A_t; Cov(z w'eps) = z z' * w' Sigma w; four noise terms; one-step approximation only.
+% (4) What the improvement tests: prediction (i) planted signal learned, (ii) real-data gain.
+% (5) Actor: share head + tilt head. Figure: actor diagram.
+% (6) Corrections, each tied to one term: factor tilt (z_t; Brandt et al.); lower discount factor (gamma 0.99 -> 0.95, bias-variance);
+%     diversified rollout windows (not independent; 4x data); beta-hedged advantage (w' Sigma w; not unbiased; Tucker, Wu).
+% (7) Ablations (from no corrections) and adoption rule fixed in advance.
+In my experiments, I decide to improve the PPO model since my goal is to investigate the reliability 
+of policy-gradient methods under weak rewards, not to search for the best trading algorithm. 
+In my project, I figure out a method to reduce the gradient noise in PPO, thereby improving its reliability under weak reward signals.
+
+There is a series of techniques I employ to achieve this noise reduction. Which PPO variant to study was decided by the data, each step by the previous result, on training and validation data only.
+
+In my first improvement, I focus on improving the two leading families. I improved the best baseline, Multi-Head DQN, by capping its stock share with the market's volatility.
+And I improved PPO by splitting its action into a stock share and a split across different stocks. The capped DQN fell to a validation Sharpe ratio of 0.43 while the share-split PPO reached 0.72,
+the only model above the equal-weight benchmark. So I continued with PPO as my main focus for further improvements.
+
+However, the gain from the above agent was not statistically significant, and it did not repeat on the inner period, where the model fell below equal weight (Sharpe 0.71 against 0.82). It also worked only with a small exploration noise: with PPO's default noise, the model kept almost all of its money in cash.
+This motivates the need for the noise reduction techniques I employ in my PPO improvements when the data is limited and the reward signals are weak.
+
+\textbf{Theoretical motivation for noise reduction in PPO.}
+PPO improves a policy $\pi_\theta(a\mid s)$: the probability of choosing action $a$ (a change of the portfolio) in state $s$ (the stock features and the current weights), where $\theta$ are the network's parameters. From a batch of $B$ trading days, PPO estimates the direction in which $\theta$ should move,
+\begin{equation}
+\hat g=\frac1B\sum_{t=1}^{B} \psi_t\,\hat A_t,\qquad \psi_t=\nabla_\theta\log\pi_\theta(a_t\mid s_t).
+\label{eq:pg}
+\end{equation}
+Here $\psi_t$ points in the direction that makes the chosen action $a_t$ more likely, and the \emph{advantage} $\hat A_t$ measures how much better than usual that action turned out, judged by the rewards that followed it. The update therefore makes good actions more likely and bad ones less likely. Because $\hat A_t$ is computed from realised rewards, any noise in the rewards becomes noise in $\hat g$.
+
+To see how large this noise is, split the returns of the 200 stocks from day $t$ to $t+1$ into two parts, $R_{t+1}=\mu_t+\varepsilon_{t+1}$. The vector $\mu_t$ is the predictable part, the expected return given what is known on day $t$. The shock $\varepsilon_{t+1}$ is unpredictable: it has mean zero, and its covariance matrix $\Sigma_t$ holds the stocks' variances and how they move together. With portfolio weights $w_t$ and trading cost $c_t$, the reward is approximately
+\begin{equation*}
+r_{t+1}\approx w_t^\top R_{t+1}-c_t=\underbrace{w_t^\top\mu_t}_{\text{learnable}}+\underbrace{w_t^\top\varepsilon_{t+1}}_{\text{noise}}-c_t .
+\end{equation*}
+Only $w_t^\top\mu_t$ can be learned, and on daily data it is far smaller than the noise $w_t^\top\varepsilon_{t+1}$.
+
+Keeping only this one-day reward in $\hat A_t$, the noise adds the term $\psi_t\,w_t^\top\varepsilon_{t+1}$ to~\eqref{eq:pg}. Once the state and the action are given, $\psi_t$ and $w_t$ are fixed and only $\varepsilon_{t+1}$ is random. The noise term is therefore a fixed vector $\psi_t$ times a random number $w_t^\top\varepsilon_{t+1}$ with variance $w_t^\top\Sigma_tw_t$, and its covariance is
+\begin{equation}
+\operatorname{Cov}\!\left(\psi_t\,w_t^\top\varepsilon_{t+1}\mid s_t,a_t\right)=\psi_t\psi_t^\top\cdot w_t^\top\Sigma_t w_t .
+\label{eq:cov}
+\end{equation}
+Eq.~\eqref{eq:cov} shows two sources of gradient noise. The first, $\psi_t\psi_t^\top$, depends on how the policy is parameterised: every action dimension that is explored adds to it. The second, $w_t^\top\Sigma_tw_t$, is the variance of the portfolio's return; for a long-only portfolio it is dominated by the movement of the whole market. Two more sources come from how PPO uses the rewards. $\hat A_t$ adds up many future rewards, and each one brings its own noise. Averaging over the $B$ days of a batch reduces the noise only if those days are not strongly related, whereas consecutive days of one market path share the same market state.
+
+Each correction of NoiseReduced-PPO targets one of these four sources: fewer action dimensions (for $\psi_t$), a lower discount factor (for the future rewards in $\hat A_t$), more diversified rollout windows (for the dependence within a batch), and a $\beta$-hedged advantage (for the market part of $w_t^\top\Sigma_tw_t$). Eq.~\eqref{eq:cov} is a simplified, one-day view: the full PPO update also involves the critic, the generalised advantage estimate and clipping. It shows where the noise enters, not exactly how large it is.
+
+Therefore, if I want to figure out the bottleneck in the learning process, I need to identify which of these four sources of noise is the most significant in practice.
+If the gradient noise is the bottleneck, reducing it should lead to the most significant improvement in learning performance. 
+
+The following experiment is designed to test this hypothesis and at the same time figure out the methods to reduce the gradient noise effectively.
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize,
+  box/.style={draw=black!70, rounded corners=2pt, align=center, inner sep=3pt, fill=#1},
+  box/.default=white,
+  stp/.style={draw=black!70, rounded corners=2pt, align=left, inner sep=4pt, text width=7.9cm, fill=white},
+  grp/.style={draw=black!45, dashed, rounded corners=3pt, inner sep=5pt},
+  tag/.style={font=\scriptsize\bfseries, text=black!60, inner sep=1pt},
+  arr/.style={-{Stealth[length=4pt]}, black!80, semithick}]
+\newcommand{\cor}[1]{\textcolor{black!55}{\scriptsize(corr.~#1)}}
+% init
+\node[stp, fill=black!5] (init) at (0,0) {\textbf{Initialise} the policy $\pi_\theta$ (actor: share head $a_0$, tilt head $z\in\mathbb R^9$ \cor{1}) and the value function $V_\phi$ (critic, a $[128,128]$ network).};
+% step 1 with its inner trading-day loop
+\node[stp, draw=none, fill=none, anchor=north west] (s1) at ([yshift=-0.75cm]init.south west) {\textbf{1. Collect trajectories} $\mathcal D$ with the current $\pi_\theta$: 8 rollout windows of 252 days, in parallel \cor{3}.};
+\node[box=black!5] (st) at (-2.95,-3.0) {State $s_t$:\\[-1pt] market and\\[-1pt] account inputs,\\[-1pt] stock features $\hat x_i$,\\[-1pt] weights};
+\node[box] (share) at (0.0,-3.0) {\textbf{Share head}\\[-1pt] how much to\\[-1pt] invest: $a_0$};
+\node[box] (tilt) at (2.75,-3.0) {\textbf{Tilt head} \cor{1}\\[-1pt] which features to\\[-1pt] favour: $z\in\mathbb R^9$};
+\node[box] (noise) at (1.375,-4.15) {$a_t=(a_0,z)$ $+$ Gaussian noise (std 0.14)};
+\node[draw=black!45, dashed, rounded corners=3pt, inner sep=4pt, fit=(share)(tilt)(noise)] (pol) {};
+\node[tag, anchor=south west] at ([xshift=2pt]pol.north west) {Policy $\pi_\theta$ (actor)};
+\node[box] (env) at (1.375,-5.55) {Environment: $\alpha=\sigma(4a_0)$,\\[-1pt] $p_i=\operatorname{softmax}_i(\tfrac13 z^\top\hat x_i)$;\\[-1pt] target cash $1-\alpha$, stocks $\alpha p$;\\[-1pt] trade, next-day returns, 5\,bp fee};
+\node[box=black!5] (rew) at (-2.95,-5.55) {Reward $r_t$,\\[-1pt] next state $s_{t+1}$};
+\draw[arr] (st.east |- share) -- (pol.west |- share);
+\draw[arr] (share) -- (share |- noise.north);
+\draw[arr] (tilt) -- (tilt |- noise.north);
+\draw[arr] (noise) -- (env);
+\draw[arr] (env) -- (rew);
+\draw[arr] (rew) -- (st);
+\node[draw=black!70, rounded corners=2pt, inner sep=3pt, fit=(s1)(st)(pol)(env)(rew)] (step1) {};
+% steps 2-4
+\node[stp, anchor=north] (s2) at ([yshift=-0.45cm]step1.south) {\textbf{2. For each trajectory}\\
+a) keep $s_t$, $a_t$ and $\pi_\theta(a_t\mid s_t)$;\\
+b) compute the advantages $\hat A_t$ by GAE from the current $V_\phi$, with $\gamma=0.95$ \cor{2} and $\lambda=0.95$ (tilt head: $\beta$-hedged reward \cor{4});\\
+c) compute the value targets $y_t=\hat A_t+V_\phi(s_t)$.};
+\node[stp, anchor=north] (s3) at ([yshift=-0.45cm]s2.south) {\textbf{3. Update the policy} $\pi_\theta$ with $K=8$ epochs of minibatch gradient steps (minibatches of 252) on the clipped objective $L^{\text{CLIP}}$, $\epsilon=0.1$.};
+\node[stp, anchor=north] (s4) at ([yshift=-0.45cm]s3.south) {\textbf{4. Fit the value function} $V_\phi$ by regressing on the targets: minimise $\sum_t\bigl(V_\phi(s_t)-y_t\bigr)^2$.};
+\draw[arr] (init.south -| step1.north) -- (step1.north);
+\draw[arr] (step1.south) -- (s2.north);
+\draw[arr] (s2) -- (s3);
+\draw[arr] (s3) -- (s4);
+\draw[arr] (s4.west) -- ++(-0.45,0) |- (step1.west);
+\path (s4.west) ++(-0.68,0) coordinate (lb);
+\node[font=\scriptsize, text=black!60, rotate=90] at (lb |- s2.center) {next iteration, until 2M steps};
+\coordinate (lp) at ([xshift=-0.85cm]s4.west);
+\node[grp, fit=(step1)(s4)(lp)] (loop) {};
+\node[tag, anchor=south west] at ([xshift=2pt]loop.north west) {Loop};
+\end{tikzpicture}}
+\caption{Training loop of NoiseReduced-PPO, following the steps of PPO~\cite{ppo}. Step~1 runs the current policy for 252 days in each of 8 rollout windows ($8\times252=2{,}016$ transitions); its inner loop is one trading day. Steps~2--4 turn these transitions into advantages and value targets and update the actor and the critic (Stable-Baselines3 takes steps~3 and~4 together, on the same minibatches). Grey labels mark the four corrections; correction~4 is used only in the $\beta$-hedged variant.}
+\label{fig:arch}
+\end{figure}
+
+
+\textbf{Actor.} NoiseReduced-PPO keeps the share-split structure of the first PPO improvement, so each decision still has two parts: how much of the account to hold in stocks (the \emph{share} $\alpha$) and how to divide that amount among the stocks (the \emph{split} $p$). Each part is produced by a small head of the actor (Fig.~\ref{fig:arch}).
+\begin{itemize}
+\item The \emph{share head} decides how much to invest. It is a small network with 6 inputs, 16 hidden units and 1 output ($6\to16\to1$). The inputs describe the market and the account: the 20- and 60-day momentum and the 20-day volatility of the equal-weight index, the market breadth (the share of stocks above their 20-day mean), the account's drawdown and its cash weight. The output $a_0\in[-1,1]$ sets the share $\alpha=\sigma(4a_0)$, where $\sigma$ is the logistic function, so $\alpha$ ranges from 0.02 to 0.98.
+\item The \emph{tilt head} decides which stocks to favour. It reads the same six inputs ($6\to16\to9$) and outputs nine tilts $z_t\in\mathbb R^9$, one for each stock feature of Section~\ref{sec:env}. Each stock receives the score $\tfrac13 z_t^\top\hat x_{t,i}$, where $\hat x_{t,i}$ are its nine features, z-scored across the 200 stocks, and a softmax turns the scores into weights that sum to one: $p_{t,i}=\operatorname{softmax}_i(\tfrac13 z_t^\top\hat x_{t,i})$. With $z_t=0$ every stock gets the same weight, so the split is equal weight.
+\end{itemize}
+
+Since there are four different terms through which noise can affect the performance of the agents,
+I implement four corrections, each acting on one of these terms. 
+These corrections are designed to reduce the impact of noise 
+and improve the stability and reliability of the learning process. The corrections are marked in Fig.~\ref{fig:arch}.
+
+
+\textbf{Corrections.}
+\begin{enumerate}
+\item \emph{Factor-tilt action} (acts on $\psi_t$). 
+The share-split PPO learns one weight for every stock directly: it outputs 201 numbers (cash and 200 stock weights).
+PPO explores by adding random noise to every output, so each output can bring additional noise into the gradient, 
+and the more outputs there are, the noisier the gradient becomes. 
+To mitigate this, I introduce the factor-tilt action, which reduces the number of independent outputs by learning tilts.
+It learns nine feature weights (tilts), one for each stock feature, such as momentum, volatility and RSI.
+
+Each stock's score is computed from its own features with these nine tilts, 
+and a softmax turns the scores into the stock's share of the stock portfolio. 
+Together with the stock share $a_0$, the policy now outputs 10 numbers instead of 201, 
+so far fewer noisy outputs enter each update, which should reduce the gradient noise to some extent.
+
+\item \emph{Lower discount factor} (acts on the future rewards in $\hat A_t$): $\gamma=0.95$ instead of 0.99. 
+PPO's advantage is GAE, $\hat A_t = \sum_{l=0}^{\infty} (\gamma \lambda)^l \delta_{t+l}$, where $\delta_t = r_t + \gamma V(s_{t+1}) - V(s_t)$.
+Lowering $\gamma$ reduces the weight of distant rewards in $\hat A_t$, which decreases the variance of the advantage estimate at the cost of introducing bias.
+Intuitively, distant rewards depend mostly on later actions and on market moves, so for the current action 
+they are mainly noise. But lowering the discount factor also introduces bias; this is a bias-variance trade-off.
+
+\item \emph{More diversified rollout windows} (acts on the batch dependence).
+In the standard PPO setup, the gradient is averaged over consecutive days within a single rollout window. When the days are strongly related, 
+this averaging does not effectively reduce the noise, as the correlated days contribute similar noise to the gradient estimate. 
+In my improved PPO, each update uses data from eight different rollout windows that start on different random days in the training period,  
+and the total number of gradient steps stays the same as before (about 63,500). 
+
+\item \emph{$\beta$-hedged advantage} (acts on $w_t^\top\Sigma_tw_t$; tested as a variant). 
+
+For a long-only portfolio, most of the daily reward noise comes from the whole market moving up or down. 
+This movement says little about whether the tilt head chose the right stocks, yet it enters the tilt head's advantage. 
+
+The critic cannot remove it, because the size of the market effect depends on which stocks are held: 
+a portfolio of high-beta stocks moves more with the market~\cite{mao}. 
+The tilt head therefore learns, with a critic of its own, from a reward with the market part taken out,
+$\tilde r_{t+1}=r_{t+1}-\beta_{P,t}(f_{t+1}-\bar f)$, where $f_{t+1}$ is the return of the equal-weight index, 
+$\bar f$ its average over the training period, and $\beta_{P,t}$ the portfolio's beta (the weighted average of the stocks' 252-day betas). 
+The share head keeps the original reward, because deciding how much to invest is exactly a bet on the market. 
+Because the removed part depends on the chosen stocks, this does not only remove noise: 
+it changes the tilt head's goal to a market-hedged return, which may bias what it learns~\cite{tucker,wu}. 
+So the tilt head effectively learns to focus on the idiosyncratic performance of the chosen stocks, rather than the overall market movement.
+
+\end{enumerate}
+
+\subsection{Controlled-Signal Experiment}\label{sec:planted}
+There are three possible reasons why PPO can struggle to learn effectively on the real data: no signal, a signal the gradient is too noisy to find,
+or a signal that the policy cannot exploit effectively. 
+Thus, it is hard to determine the exact reason for PPO's poor performance on the real data without controlled experiments.
+
+In this project, a controlled-signal experiment is conducted to isolate and test the different reasons for PPO's learning difficulties.
+Specifically, a known signal is planted into the data manually. Then, I design a trading strategy that can exploit this signal.
+If PPO can successfully learn to exploit this planted signal, it indicates that the algorithm is capable of finding 
+and exploiting it effectively. Then the failure to learn on the real data can be regarded as the result of the absence of a signal.
+If PPO fails to learn the planted signal, it suggests that the algorithm may struggle with noisy gradients or representation limitations, rather than the absence of a signal.
+Based on this experiment, I can better understand PPO's limitations and guide the development of more effective learning strategies.
+
+\textbf{Planting the Signal.} 
+In this experiment, the planted signal is the 20-day momentum: 
+for stock $i$ on decision day $t$, $g_{t,i}$ is its log return over the past 20 days, 
+normalised across the 200 stocks and clipped to $\pm3$. 
+Every model already observes this feature. 
+The signal is planted by adding $c\,g_{t,i}$ to the stock's log return over the next holding period,
+\begin{equation*}
+\log(1+R'_{t+1,i})=\log(1+R_{t+1,i})+c\,g_{t,i},\qquad c=\mathrm{IC}\times1.35\%,
+\end{equation*}
+so stocks that rose more over the past 20 days earn a little more in the next period. 
+Here 1.35\% is the typical spread of daily returns across stocks, 
+and IC is roughly the correlation between the signal and the next period's returns. 
+Four strengths are planted: $\mathrm{IC}=0.01$, $0.02$, $0.04$ and $0.08$. 
+
+For each level, I assess the significance of the signal using standard statistical metrics---specifically, 
+the realised IC (i.e., the daily average correlation between $g$ and the target returns during the training period) 
+and its corresponding $t$-statistic. 
+A $t$-statistic greater than approximately 2 indicates that the signal is detectable via standard statistical tests.
+
+The share-split PPO (no corrections), NoiseReduced-PPO and NoiseReduced-PPO $+\,\beta$ hedge are retrained from scratch at each level (3 seeds) 
+on the planted training period and scored on the planted validation period.
+
+The following measures are used to evaluate the models:
+\begin{itemize}
+\item \emph{Exposure}: how much the portfolio leans toward high-$g$ stocks, $\frac1T\sum_t\sum_ip_{t,i}g_{t,i}$. Equal weight scores 0; a rule that tilts fully toward $g$ scores 0.33.
+\item \emph{Gradient noise} $n_{95}$: how many batches must be averaged before the gradient toward $g$ is clearly nonzero. Larger means noisier; one training run has 992 updates.
+\end{itemize}
+
+\section{Results}\label{sec:results}
+
+\subsection{Training and Validation}\label{sec:res-val}
+Table~\ref{tab:val} lists the performance of every model on the inner period (2018--21, a held-out part of the training data) 
+and on the validation period, and Fig.~\ref{fig:val} shows the accounts during the validation period.
+
+\begin{table*}[t]
+\centering
+\caption{Training and validation results. Inner: Sharpe ratio on the inner period (2018-09-05 to 2021-06-02) after retraining on 2008-08 to 2018-08; the standard baselines were not retrained on it. All other columns: validation period (2021-06-04 to 2024-02-28, 688 days). Returns are annualised; each model is the mean of 3 seeds $\times$ 3 checkpoints, with the standard deviation over seeds in brackets. Sharpe ratios use $r_f=0$.}
+\label{tab:val}
+\small\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+& Inner & \multicolumn{7}{c}{Validation}\\
+\cmidrule(lr){2-2}\cmidrule(lr){3-9}
+Model & Sharpe & Return before fees & Return after fees & Volatility & Sharpe & Max drawdown & Turnover/day & Cash\\
+\midrule
+\multicolumn{9}{l}{\emph{Baselines}}\\
+PPO & -- & 2.7\% & 1.6\% & 16.0\% & 0.18\sd{0.08} & 20.7\% & 0.090 & 0.43\\
+A2C & -- & 3.4\% & 2.7\% & 15.4\% & 0.24\sd{0.17} & 18.7\% & 0.057 & 0.38\\
+SAC & -- & 1.8\% & 1.4\% & 5.9\% & 0.39\sd{0.22} & 6.7\% & 0.043 & 0.81\\
+TD3 & -- & 9.1\% & 7.4\% & 15.9\% & 0.52\sd{0.10} & 15.5\% & 0.153 & 0.20\\
+Multi-Head DQN & 0.72 & 9.3\% & 8.1\% & 17.6\% & 0.53\sd{0.05} & 20.4\% & 0.089 & 0.00\\
+\midrule
+\multicolumn{9}{l}{\emph{Improved PPO}}\\
+Share-split PPO (no corrections) & 0.71 & 8.0\% & 7.6\% & 11.1\% & 0.72\sd{0.04} & 10.5\% & 0.061 & 0.48\\
+Correction 1 only & 0.72 & 8.3\% & 7.4\% & 14.0\% & 0.59\sd{0.05} & 15.3\% & 0.090 & 0.35\\
+Corrections 2+3 only & 0.92 & 7.8\% & 7.5\% & 11.6\% & 0.69\sd{0.08} & 12.6\% & 0.041 & 0.61\\
+\textbf{NoiseReduced-PPO} (1+2+3) & \textbf{1.04} & 10.2\% & 9.5\% & 16.4\% & \textbf{0.64}\sd{0.02} & 18.3\% & 0.065 & 0.27\\
+NoiseReduced-PPO $+\,\beta$ hedge & 0.82 & 10.0\% & 9.6\% & 17.3\% & 0.62\sd{0.01} & 18.9\% & 0.033 & 0.04\\
+\midrule
+\multicolumn{9}{l}{\emph{References (no learning)}}\\
+Equal weight (1/200, daily) & 0.82 & 9.1\% & 9.0\% & 17.7\% & 0.57 & 19.3\% & 0.014 & 0\\
+Buy and hold (1/200) & 0.77 & 8.0\% & 8.0\% & 17.1\% & 0.54 & 18.6\% & 0.003 & 0\\
+S\&P 500 (SPY, with dividends) & -- & -- & 8.7\% & 17.7\% & 0.56 & 26.3\% & -- & --\\
+S\&P 500 equal weight (RSP) & -- & -- & 4.2\% & 17.3\% & 0.32 & 22.6\% & -- & --\\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_validation.pdf}
+\caption{Validation period. Top: portfolio value, the mean of 9 accounts (3 seeds $\times$ 3 checkpoints) for each model. Bottom: cash weight (20-day moving mean); equal weight holds no cash.}
+\label{fig:val}
+\end{figure}
+
+\textbf{No baseline beats equal weight.} 
+As is shown in Table~\ref{tab:val}, the baselines fail in two ways.
+On the validation period, PPO, A2C, and SAC maintained a high proportion of cash (38--81\% of the account).
+Among these, the baseline PPO performed the worst, with a Sharpe ratio of only 0.18.
+Meanwhile, TD3 and the Multi-Head DQN remained invested in the market;
+however, their trading frequency was 6--11 times that of the equal-weight strategy,
+causing them to underperform the latter once transaction costs were deducted.
+The best baseline, Multi-Head DQN, reaches 0.53 against 0.57 for equal weight. However, it still falls
+short of equal weight, at least on the validation period.
+
+\textbf{The share-split PPO's gain does not repeat.} 
+As is shown in Table~\ref{tab:val}, after the improvement, the share-split PPO performs much better than before. 
+It is the only model above equal weight on validation, but not on the inner period (0.71 against 0.82). 
+
+\textbf{The adoption rule selects NoiseReduced-PPO.} 
+Since the goal of this project is to investigate the performance of policy-gradient methods in weak reward signal environments, the adoption rule naturally favours the model that performs consistently well across both the inner and validation periods.
+It has the highest inner Sharpe ratio (1.04, against 0.82 for equal weight) and is also ahead on validation (0.64 against 0.57). It is the only learned model above equal weight on both periods in every seed, and it earns more after fees on both (21.0\% against 18.7\%, and 9.5\% against 9.0\%).
+
+\textbf{The corrections work together.} 
+The experiments of adding corrections to the share-split PPO show that each correction alone is insufficient.
+Specifically, Correction~1 alone does not help, and corrections 2+3 alone reach 0.92 on the inner period. When corrections 1--3 are combined,
+the performance has a clear gain on the inner period. Moreover, with the $\beta$ hedge, the share head stays almost fully invested (cash 0.04) and the account behaves like equal weight.
+
+Based on these observations, all three corrections are needed together to stay above equal weight on both periods. The $\beta$ hedge does not add to this gain (inner 0.82, validation 0.62), so the final model is NoiseReduced-PPO without the hedge.
+Reducing the gradient noise is therefore potentially a good direction to further improve the performance and robustness of the share-split PPO.
+
+However, it is still important to figure out the bottleneck of the ability of the share-split PPO to consistently outperform the equal-weight strategy, especially under weak reward signal conditions.
+
+\subsection{The Test Period}\label{sec:res-test}
+Table~\ref{tab:test} gives the single run on the test period, 
+Fig.~\ref{fig:test} shows the accounts, and Fig.~\ref{fig:periods} compares the Sharpe ratio across different periods.
+
+\begin{table*}[t]
+\centering
+\caption{Test period (2024-03-01 to 2026-12-02, 692 days)}
+\label{tab:test}
+\small\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+Model & Return before fees & Return after fees & Volatility & Sharpe & Sharpe, $r_f$ 2\% & Max drawdown & Turnover/day & Cash\\
+\midrule
+\multicolumn{9}{l}{\emph{Baselines}}\\
+PPO & 15.2\% & 14.3\% & 11.3\% & 1.27\sd{0.30} & 1.09 & 10.9\% & 0.073 & 0.42\\
+A2C & 15.2\% & 14.6\% & 11.2\% & 1.29\sd{0.25} & 1.11 & 11.0\% & 0.045 & 0.35\\
+SAC & 4.3\% & 3.8\% & 3.8\% & 0.93\sd{0.37} & $-1.12$ & 4.1\% & 0.046 & 0.81\\
+TD3 & 15.9\% & 14.0\% & 13.4\% & 1.05\sd{0.05} & 0.90 & 14.9\% & 0.156 & 0.18\\
+Multi-Head DQN & 17.9\% & 16.5\% & 14.9\% & 1.10\sd{0.05} & 0.96 & 18.4\% & 0.096 & 0.00\\
+\midrule
+\multicolumn{9}{l}{\emph{Improved PPO}}\\
+Share-split PPO (no corrections) & 9.7\% & 9.3\% & 7.9\% & 1.17\sd{0.04} & 0.91 & 9.6\% & 0.052 & 0.57\\
+Correction 1 only & 12.4\% & 11.7\% & 10.3\% & 1.13\sd{0.01} & 0.93 & 13.9\% & 0.079 & 0.51\\
+Corrections 2+3 only & 5.5\% & 5.4\% & 3.5\% & 1.49\sd{0.10} & 0.92 & 2.3\% & 0.025 & 0.87\\
+\textbf{NoiseReduced-PPO} (final model) & 12.8\% & 12.4\% & 11.3\% & \textbf{1.13}\sd{0.12} & 0.93 & 15.1\% & 0.053 & 0.48\\
+NoiseReduced-PPO $+\,\beta$ hedge & 17.4\% & 17.1\% & 14.4\% & 1.17\sd{0.02} & 1.03 & 18.1\% & 0.027 & 0.05\\
+\midrule
+\multicolumn{9}{l}{\emph{References (no learning)}}\\
+\textbf{Equal weight (1/200, daily)} & 18.7\% & \textbf{18.5\%} & 14.9\% & \textbf{1.22} & 1.08 & 18.3\% & 0.016 & 0\\
+Buy and hold (1/200) & 17.7\% & 17.7\% & 14.9\% & 1.17 & 1.03 & 18.2\% & 0.003 & 0\\
+S\&P 500 (SPY, with dividends) & -- & 15.4\% & 16.3\% & 0.96 & -- & 19.8\% & -- & --\\
+S\&P 500 equal weight (RSP) & -- & 13.3\% & 14.4\% & 0.94 & -- & 18.8\% & -- & --\\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_test.pdf}
+\caption{Test period: portfolio value, mean of 9 accounts per model. The flat segment of NoiseReduced-PPO (mid-2025 to early 2026) is a stretch in which its accounts held almost only cash while the market rose.}
+\label{fig:test}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_periods.pdf}
+\caption{Sharpe ratio minus equal weight's on the three out-of-sample periods (mean of 3 seeds $\times$ 3 checkpoints). Every model that is ahead on one period is behind on another, except corrections 2+3 alone, which hold 60--87\% cash and earn less than equal weight in every period.}
+\label{fig:periods}
+\end{figure}
+
+\textbf{No model beats equal weight.} 
+NoiseReduced-PPO scores 1.13 against 1.22 for equal weight; 
+the difference is $-0.08$, with a 95\% interval of $[-0.48,+0.47]$. 
+It earns 12.4\% a year after fees, against 18.5\%. 
+The gain of the earlier periods is therefore not confirmed. 
+It is also worth noting that the improvements do not help on the test period: the baseline PPO (1.27) and A2C (1.29) score higher than every improved PPO (1.13--1.17), except corrections 2+3 alone (1.49), whose high Sharpe ratio comes from holding 87\% cash; it earns only 5.4\% a year.
+
+
+\subsection{Controlled-Signal Results}\label{sec:res-planted}
+Table~\ref{tab:planted} and Fig.~\ref{fig:planted} give the results of the controlled-signal experiment.
+
+\begin{table}[t]
+\centering
+\caption{Controlled-signal experiment (planted validation period). Exposure $\sum_i p_i g_i$ (mean of 3 seeds; known-signal rule: 0.33) and Sharpe ratio. IC: planted strength. Real.\ IC and $t$: realised IC of the planted returns on the training period and its $t$-statistic. NR: NoiseReduced-PPO; No corr.: share-split PPO. Equal weight scores 0.60--0.61 at every level.}
+\label{tab:planted}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{lccccccccc}
+\toprule
+& & & \multicolumn{3}{c}{Exposure} & \multicolumn{4}{c}{Sharpe}\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-10}
+IC & \shortstack{Real.\\IC} & $t$ & \shortstack{No\\corr.} & NR & NR$+\beta$ & Rule & \shortstack{No\\corr.} & NR & NR$+\beta$\\
+\midrule
+0 (real) & $-0.005$ & $-1.4$ & -- & -- & -- & 0.58 & -- & -- & --\\
+0.01 & 0.005 & 1.3 & 0.00 & $-0.01$ & 0.03 & 0.65 & 0.69 & 0.63 & 0.63\\
+0.02 & 0.014 & 4.0 & 0.01 & 0.02 & 0.08 & 0.71 & 0.72 & 0.65 & 0.65\\
+0.04 & 0.032 & 9.3 & 0.01 & 0.10 & 0.21 & 0.84 & 0.71 & 0.70 & 0.79\\
+0.08 & 0.069 & 19.9 & 0.01 & 0.30 & 0.47 & 1.09 & 0.68 & 1.11 & 1.34\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_planted.pdf}
+\caption{Controlled-signal experiment. (a) Exposure to the planted signal learned by each model (line: mean; band: range of 3 seeds), against the known-signal rule. (b) $n_{95}$: the number of batches that must be averaged before the gradient toward $g$ is clearly nonzero (log scale), measured at a fixed policy. Points missing at IC 0.01 for the trained policy mean that its gradient has no clear direction. The dashed line is the 992 updates of one training run.}
+\label{fig:planted}
+\end{figure*}
+
+\textbf{The policy can use the signal.} 
+When the IC is 0.08, the exposure of NoiseReduced-PPO reaches 0.30---close to the 0.33 value associated with the ``known-signal rule''.
+The hedged model achieves an exposure of 0.47 and a Sharpe ratio of 1.34, 
+outperforming the 1.09 Sharpe ratio of the known-signal rule. 
+This demonstrates that when such individual stock signals are sufficiently strong, 
+the strategy is capable of capturing and leveraging them.
+
+\textbf{Without the corrections, nothing is learned.} 
+Based on this control experiment, it is clear that without the corrections, the policy cannot learn the planted signal. 
+The share-split PPO fails to capture the signal entirely---it learns almost no exposure at any level. 
+Under the same training budget, the corrections are what make the signal learnable.
+
+This result shows that the corrections are essential for the policy to learn the signals and it is reasonable to attribute the failure of the share-split PPO to the absence of these corrections.
+
+\textbf{Detectable is not the same as learnable.} 
+At IC values of 0.02 and 0.04, the planted signals are clearly detectable via standard statistical tests ($t=4.0$ and $9.3$, respectively). 
+However, the exposures learned by NoiseReduced-PPO remain quite small. 
+Significant exposures emerge only at $t \approx 20$, or when $\beta$-hedging is applied ($t \approx 9$). 
+This indicates that such hedging does not eliminate the planted signals; rather, it amplifies the exposures learned by the model by a factor of 1.5 to 3 across the various levels.
+
+\textbf{The gradient noise explains the gap} (Fig.~\ref{fig:planted}b). 
+With the raw reward, $n_{95}$ hardly changes with the signal strength (785 batches on real data, 267 at IC 0.08): the noise dominates. The $\beta$ hedge cuts $n_{95}$ by 7 to 70 times.
+At the end of training, the remaining gradient toward $g$ needs about a whole run's updates at IC 0.04 (822 batches) and about 12 runs at IC 0.02, so learning stalls there.
+
+\textbf{The real features are weaker than every planted level.} 
+On real data, the realised IC of $g$ is $-0.005$ ($t=-1.4$), and every stock feature has an IC of about 0.01 ($t\approx1$) with the returns of the next 5--21 days. 
+At IC 0.01 ($t=1.3$), no model learns an exposure above 0.03. Reducing the gradient noise can only help when there is a signal to find, which is consistent with the hedge not helping on real data.
+
+\section{Code Status \& Resources Used}\label{sec:code_status}
+
+\subsection{What Works}\label{sec:works}
+The code, data, frozen models and results are on GitHub (folder \texttt{weak\_reward\_rl}; the source of this report and its figures are in \texttt{report}):
+\begin{center}
+{\small\url{https://github.com/DereksuperzhaoUC/CS258-Weak-Reward-RL}}
+\end{center}
+All parts of the code work: building the data and features, the trading environment (built on FinRL), 
+training and evaluating every model, and the controlled-signal experiment. Every table and figure in this report is generated by scripts from the saved results.
+\subsection{Known Issues and Limitations}\label{sec:issues}
+\begin{itemize}
+\item \emph{Survivorship bias}: 
+These 200 stocks were selected from the universe of equities with complete price records spanning the period from 2008 to 2026; 
+consequently, all of them have remained in existence throughout this timeframe, while stocks that went bankrupt or were delisted have been excluded. 
+This selection process boosted the absolute returns of the portfolios---a factor likely contributing to the approximately 5\% higher annualised return of the equal-weight portfolio compared to RSP (the S\&P~500 equal-weight ETF). Since the various models and the equal-weighted strategy all trade the exact same set of stocks, the comparisons between them remain fair.
+\item \emph{Data richness}: 
+The agent can only observe nine features derived from daily prices---features that contain virtually no information regarding future returns ($t\approx1$; see Section~\ref{sec:res-planted}). 
+The study does not incorporate fundamental data, news, or intraday data, and it is limited to the history of a single market (200 large-cap U.S.\ stocks, 2008--2026); 
+consequently, the findings may not necessarily generalize to other markets or time periods.
+\item \emph{Trading costs}: 
+This environment imposes a fixed fee of 5 basis points (bps) per transaction, 
+with all trades executed at the next available opening price. 
+The model does not account for price impact, and the portfolio is restricted to long positions only. 
+In reality, costs would be higher, which would make frequent trading less attractive.
+\item \emph{Statistical power}: Each model is based on only three random seeds, and each period spans approximately 2.7 years (about 690 trading days). Consequently, the confidence intervals are quite wide: for the test period, the 95\% confidence interval for the difference between NoiseReduced-PPO and the equal-weight strategy is $[-0.48, +0.47]$. This implies that most of the differences between the models presented in Tables~\ref{tab:val} and~\ref{tab:test} are not statistically significant.
+\end{itemize}
+
+\subsection{Resources Used}\label{sec:resources}
+One Apple M4 laptop, CPU only; Python, PyTorch, Stable-Baselines3 and FinRL~\cite{finrl}; 
+daily prices from Yahoo Finance. 
+Claude (Anthropic) assisted in constructing the environment and running the experiments to my specification.
+
+\section{Conclusion and Future Directions}\label{sec:conclusion}
+This project investigates whether policy-gradient RL can learn a useful trading policy when the learnable part of the reward is weak. 
+In the experiments involving 200 U.S.\ stocks, neither standard nor improved agents were able to consistently outperform the equal-weight strategy
+during the out-of-sample period. While NoiseReduced-PPO can sometimes outperform the equal-weight strategy during the training and validation periods,
+the out-of-sample performance remains inferior to the equal-weight strategy.  
+The returns generated by the model were primarily driven by the timing of its positions. Experiments using controlled signals reveal the underlying reasons for this:
+\begin{itemize}
+\item without the noise corrections, PPO fails to learn the signal, even when the planted signal is strong;
+\item with the corrections, the agent can learn a signal only once it is strong enough ($t\approx20$, or $t\approx9$ with the $\beta$ hedge).
+\end{itemize}
+Reducing gradient noise therefore helps only when there is a signal to find, 
+and the main limit on real data is the lack of predictive information. 
+This agrees with the $1/N$ literature~\cite{demiguel}: an RL portfolio should be compared with equal weight over several periods before any gain is believed.
+
+\subsection{Future Directions}\label{sec:future}
+\begin{itemize}
+\item \emph{Stronger inputs}: fundamentals, news or longer holding periods may carry a stronger per-stock signal.
+\item \emph{Easier learning}: give the policy a supervised forecast as an input, so it learns sizing rather than discovery, and test more control variates.
+\item \emph{Better evaluation}: a survivorship-free universe, more seeds and longer test periods.
+\end{itemize}
+
+\theendnotes
+
+% Check every author list and bibliographic detail before submission; the arXiv entries were found by search.
+\begin{thebibliography}{00}
+\bibitem{flag} G.~Xiong \emph{et al.}, ``FLAG-Trader: Fusion LLM-agent with gradient-based reinforcement learning for financial trading,'' arXiv:2502.11433, 2025.
+\bibitem{tradingr1} Y.~Xiao \emph{et al.}, ``Trading-R1: Financial trading with LLM reasoning via reinforcement learning,'' arXiv:2509.11420, 2025.
+\bibitem{stockbench} ``StockBench: Can LLM agents trade stocks profitably in real-world markets?'' arXiv:2510.02209, 2025.
+\bibitem{ppo} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov, ``Proximal policy optimization algorithms,'' arXiv:1707.06347, 2017.
+\bibitem{williams} R.~J. Williams, ``Simple statistical gradient-following algorithms for connectionist reinforcement learning,'' \emph{Mach. Learn.}, vol.~8, no.~3--4, pp.~229--256, 1992.
+\bibitem{gkx} S.~Gu, B.~Kelly, and D.~Xiu, ``Empirical asset pricing via machine learning,'' \emph{Rev. Financ. Stud.}, vol.~33, no.~5, pp.~2223--2273, 2020.
+\bibitem{gp} N.~G\^arleanu and L.~H. Pedersen, ``Dynamic trading with predictable returns and transaction costs,'' \emph{J. Finance}, vol.~68, no.~6, pp.~2309--2340, 2013.
+\bibitem{finrl} X.-Y. Liu \emph{et al.}, ``FinRL: A deep reinforcement learning library for automated stock trading in quantitative finance,'' arXiv:2011.09607, 2020.
+\bibitem{demiguel} V.~DeMiguel, L.~Garlappi, and R.~Uppal, ``Optimal versus naive diversification: How inefficient is the 1/N portfolio strategy?'' \emph{Rev. Financ. Stud.}, vol.~22, no.~5, pp.~1915--1953, 2009.
+\bibitem{mao} H.~Mao, S.~B. Venkatakrishnan, M.~Schwarzkopf, and M.~Alizadeh, ``Variance reduction for reinforcement learning in input-driven environments,'' in \emph{Proc. ICLR}, 2019.
+\bibitem{a2c} V.~Mnih \emph{et al.}, ``Asynchronous methods for deep reinforcement learning,'' in \emph{Proc. ICML}, 2016, pp.~1928--1937.
+\bibitem{td3} S.~Fujimoto, H.~van Hoof, and D.~Meger, ``Addressing function approximation error in actor-critic methods,'' in \emph{Proc. ICML}, 2018, pp.~1587--1596.
+\bibitem{sac} T.~Haarnoja, A.~Zhou, P.~Abbeel, and S.~Levine, ``Soft actor-critic: Off-policy maximum entropy deep reinforcement learning with a stochastic actor,'' in \emph{Proc. ICML}, 2018, pp.~1861--1870.
+\bibitem{dqn} V.~Mnih \emph{et al.}, ``Human-level control through deep reinforcement learning,'' \emph{Nature}, vol.~518, no.~7540, pp.~529--533, 2015.
+\bibitem{brandt} M.~W. Brandt, P.~Santa-Clara, and R.~Valkanov, ``Parametric portfolio policies: Exploiting characteristics in the cross-section of equity returns,'' \emph{Rev. Financ. Stud.}, vol.~22, no.~9, pp.~3411--3447, 2009.
+\bibitem{tucker} G.~Tucker, S.~Bhupatiraju, S.~Gu, R.~E. Turner, Z.~Ghahramani, and S.~Levine, ``The mirage of action-dependent baselines in reinforcement learning,'' in \emph{Proc. ICML}, 2018.
+\bibitem{wu} C.~Wu, A.~Rajeswaran, Y.~Duan, V.~Kumar, A.~M. Bayen, S.~Kakade, I.~Mordatch, and P.~Abbeel, ``Variance reduction for policy gradient with action-dependent factorized baselines,'' in \emph{Proc. ICLR}, 2018.
+\end{thebibliography}
+
+\end{document}

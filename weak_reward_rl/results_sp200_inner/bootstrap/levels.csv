@@ -1,0 +1,7 @@
+account,accounts,annual_return,volatility,sharpe,max_drawdown
+OrthogonalMacro-PPO (noise 0.14),9,0.1171,0.1785,0.7106,0.3110
+Multi-Head DQN,9,0.1590,0.2477,0.7210,0.3841
+NoiseReduced-PPO (1 + 2 + 3),9,0.2099,0.2044,1.0366,0.2663
+"OrthogonalMacro-PPO, gamma 0.95 + 8 paths (2 + 3)",9,0.1484,0.1621,0.9248,0.2142
+NoiseReduced-PPO + beta hedge (1 + 2 + 3 + 4),9,0.1808,0.2352,0.8245,0.3611
+Equal weight,1,0.1867,0.2448,0.8225,0.3791

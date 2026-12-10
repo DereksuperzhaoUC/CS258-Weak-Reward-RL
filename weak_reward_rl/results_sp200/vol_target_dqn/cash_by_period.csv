@@ -1,0 +1,10 @@
+,2021 (start),2022 (bear),2023,2024
+VolTarget-MultiHeadDQN,0.0937,0.3388,0.0630,0.0001
+Multi-Head DQN,0.0201,0.0000,0.0000,0.0000
+PPO,0.9495,0.0693,0.3960,0.9930
+VolTarget-EqualWeight (daily),0.0705,0.3369,0.0620,0.0000
+"VolTarget-EqualWeight, stepwise from cash",0.1149,0.3461,0.0812,0.0348
+"Equal weight (1/200, daily)",0.0000,0.0000,0.0000,0.0000
+Buy and hold (1/200),0.0000,0.0000,0.0000,0.0000
+alpha_t (cap),0.9295,0.6631,0.9380,1.0000
+sigma_mkt (annualised),0.1376,0.2245,0.1358,0.1076

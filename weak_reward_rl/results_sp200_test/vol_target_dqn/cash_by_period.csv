@@ -1,0 +1,10 @@
+,2024
+VolTarget-MultiHeadDQN,0.0388
+Multi-Head DQN,0.0145
+PPO,0.9656
+VolTarget-EqualWeight (daily),0.0226
+"VolTarget-EqualWeight, stepwise from cash",0.0318
+"Equal weight (1/200, daily)",0.0000
+Buy and hold (1/200),0.0000
+alpha_t (cap),0.9774
+sigma_mkt (annualised),0.1111

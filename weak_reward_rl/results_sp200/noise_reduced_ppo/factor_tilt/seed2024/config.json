@@ -1,0 +1,51 @@
+{
+ "variant": "factor",
+ "label": "FactorTilt-PPO (correction 1)",
+ "seed": 2024,
+ "cut_dates": [
+  "2021-06-04",
+  "2024-03-03"
+ ],
+ "splits": {
+  "train": {
+   "first_decision": 20080811,
+   "last_decision": 20210602,
+   "days": 3225
+  },
+  "val": {
+   "first_decision": 20210604,
+   "last_decision": 20240228,
+   "days": 688
+  },
+  "test": {
+   "first_decision": 20240301,
+   "last_decision": 20261202,
+   "days": 692
+  }
+ },
+ "ppo": {
+  "learning_rate": 0.0001,
+  "n_steps": 252,
+  "batch_size": 64,
+  "n_epochs": 8,
+  "gamma": 0.99,
+  "gae_lambda": 0.95,
+  "clip_range": 0.1,
+  "ent_coef": 0.01,
+  "max_grad_norm": 0.5,
+  "policy_kwargs": {
+   "log_std_init": -2.0
+  }
+ },
+ "n_envs": 1,
+ "total_timesteps": 500000,
+ "eval_freq": 2500,
+ "factor_action": true,
+ "beta_hedge": false,
+ "hedge_m": null,
+ "k": 9,
+ "kappa": 0.3333333333333333,
+ "actor_parameters": 404,
+ "stable_baselines3": "2.9.2",
+ "torch": "2.14.1"
+}

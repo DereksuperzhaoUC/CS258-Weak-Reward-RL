@@ -1,0 +1,25 @@
+{
+ "model": "OrthogonalMacro-PPO, noise 0.14 (Step 1)",
+ "ic": 0.08,
+ "c": 0.00108336289948275,
+ "s": 0.013542036243534375,
+ "feature": "logret_20",
+ "seed": 100,
+ "steps": 500000,
+ "cut_dates": [
+  "2021-06-04",
+  "2024-03-03"
+ ],
+ "ppo": {
+  "learning_rate": "0.0001",
+  "n_steps": "252",
+  "batch_size": "64",
+  "n_epochs": "8",
+  "gamma": "0.99",
+  "gae_lambda": "0.95",
+  "clip_range": "0.1",
+  "ent_coef": "0.01",
+  "max_grad_norm": "0.5",
+  "policy_kwargs": "{'log_std_init': -2.0}"
+ }
+}

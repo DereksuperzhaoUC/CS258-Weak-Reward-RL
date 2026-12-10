@@ -1,0 +1,49 @@
+{
+ "variant": "train",
+ "label": "OrthogonalMacro-PPO, gamma 0.95 + 8 paths (2 + 3)",
+ "seed": 42,
+ "cut_dates": [
+  "2018-09-05",
+  "2021-06-04"
+ ],
+ "splits": {
+  "train": {
+   "first_decision": 20080811,
+   "last_decision": 20180831,
+   "days": 2534
+  },
+  "val": {
+   "first_decision": 20180905,
+   "last_decision": 20210602,
+   "days": 690
+  },
+  "test": {
+   "first_decision": 20210604,
+   "last_decision": 20261202,
+   "days": 1381
+  }
+ },
+ "ppo": {
+  "learning_rate": 0.0001,
+  "n_steps": 252,
+  "batch_size": 252,
+  "n_epochs": 8,
+  "gamma": 0.95,
+  "gae_lambda": 0.95,
+  "clip_range": 0.1,
+  "ent_coef": 0.01,
+  "max_grad_norm": 0.5,
+  "policy_kwargs": {
+   "log_std_init": -2.0
+  }
+ },
+ "n_envs": 8,
+ "total_timesteps": 2000000,
+ "eval_freq": 20000,
+ "factor_action": false,
+ "k": 9,
+ "kappa": 0.3333333333333333,
+ "actor_parameters": 643,
+ "stable_baselines3": "2.9.2",
+ "torch": "2.14.1"
+}

@@ -1,0 +1,10 @@
+account,accounts,annual_return,volatility,sharpe,max_drawdown
+OrthogonalMacro-PPO (noise 0.14),9,0.0759,0.1110,0.7163,0.1052
+Multi-Head DQN,9,0.0810,0.1764,0.5301,0.2044
+NoiseReduced-PPO (1 + 2 + 3),9,0.0953,0.1636,0.6381,0.1830
+"OrthogonalMacro-PPO, gamma 0.95 + 8 paths (2 + 3)",9,0.0747,0.1160,0.6947,0.1264
+NoiseReduced-PPO + beta hedge (1 + 2 + 3 + 4),9,0.0962,0.1735,0.6163,0.1890
+Equal weight,1,0.0897,0.1773,0.5735,0.1933
+"S&P 500 (SPY, with dividends)",1,0.0868,0.1773,0.5579,0.2629
+"S&P 500 equal weight (RSP, with dividends)",1,0.0417,0.1734,0.3223,0.2257
+S&P 500 price index (^GSPC),1,0.0709,0.1655,0.4964,0.2673

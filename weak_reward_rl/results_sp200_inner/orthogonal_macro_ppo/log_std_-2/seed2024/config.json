@@ -1,0 +1,79 @@
+{
+ "algorithm": "orthogonal_macro_ppo",
+ "total_timesteps": 500000,
+ "eval_freq": 2500,
+ "ppo": {
+  "learning_rate": 0.0001,
+  "n_steps": 252,
+  "batch_size": 64,
+  "n_epochs": 8,
+  "gamma": 0.99,
+  "gae_lambda": 0.95,
+  "clip_range": 0.1,
+  "ent_coef": 0.01,
+  "max_grad_norm": 0.5,
+  "policy_kwargs": {
+   "log_std_init": -2.0
+  }
+ },
+ "macro_features": [
+  "mkt_mom_20d",
+  "mkt_mom_60d",
+  "mkt_vol_20d",
+  "mkt_breadth_20d",
+  "port_drawdown",
+  "cash_ratio"
+ ],
+ "alpha_scale": 4.0,
+ "target_step": 0.05,
+ "extra_turnover_penalty_training": 0.0025,
+ "checkpoints": [
+  "090",
+  "095",
+  "100"
+ ],
+ "vec_normalize": {
+  "norm_obs": true,
+  "norm_reward": false,
+  "clip_obs": 10.0
+ },
+ "env": {
+  "execution": "next_open",
+  "fee": 0.0005,
+  "max_stock_weight": 0.015,
+  "turnover_penalty": 0.0005,
+  "train_episode_days": 252,
+  "dataset_fingerprint": "d951c910de070b1f",
+  "env_version": "1.0 (frozen 2026-12-07)"
+ },
+ "split": {
+  "fractions": [
+   0.7,
+   0.15,
+   0.15
+  ],
+  "train": {
+   "first_decision": 20080811,
+   "last_decision": 20180831,
+   "days": 2534
+  },
+  "val": {
+   "first_decision": 20180905,
+   "last_decision": 20210602,
+   "days": 690
+  },
+  "test": {
+   "first_decision": 20210604,
+   "last_decision": 20261202,
+   "days": 1381
+  }
+ },
+ "seed": 2024,
+ "cut_dates": [
+  "2018-09-05",
+  "2021-06-04"
+ ],
+ "actor_parameters": 643,
+ "stable_baselines3": "2.9.2",
+ "torch": "2.14.1"
+}

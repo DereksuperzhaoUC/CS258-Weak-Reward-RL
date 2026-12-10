@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pptx
+report/*.aux
+report/*.ent
+report/*.fdb_latexmk
+report/*.fls
+report/*.log
+report/*.out
+report/*.synctex.gz
